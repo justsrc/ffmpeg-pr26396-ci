@@ -448,7 +448,9 @@ jobs:
           ./configure \
             --toolchain=clang-asan \
             --disable-everything \
+            --enable-demuxer=image2 \
             --enable-demuxer=image2pipe \
+            --enable-parser=jpeg2000 \
             --enable-decoder=jpeg2000 \
             --enable-encoder=rawvideo \
             --enable-muxer=framecrc \
@@ -741,7 +743,7 @@ jobs:
               return 0;
           }
           EOF
-          cl /nologo /W4 /Fe:probe.exe probe.c
+          cl -nologo -W4 -Feprobe.exe probe.c
           ./probe.exe | tee /tmp/msvc-probe.txt
           grep -q 'sizeof(void\*)=4' /tmp/msvc-probe.txt
 
