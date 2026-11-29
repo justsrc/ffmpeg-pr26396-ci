@@ -205,6 +205,118 @@ jobs:
           ./libavcodec/tests/jpeg2000dwt
           make fate-j2k-dwt
 
+  i686-clang-noasm:
+    name: i686 Clang no-asm (diagnostic)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: ffmpeg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the signed fix series
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          git fetch ../harness/assets/pr26396-fixes.bundle \
+            'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$FIX_BRANCH"
+          test "$(git rev-parse HEAD)" = "$FIX_TIP"
+
+      - name: Install the 32-bit toolchain
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld gcc-multilib libc6-dev-i386 libc6:i386
+
+      - name: Configure for i686 without asm
+        working-directory: ffmpeg
+        run: |
+          ./configure \
+            --disable-everything \
+            --enable-decoder=jpeg2000 \
+            --disable-doc \
+            --disable-stripping \
+            --disable-asm \
+            --arch=x86 \
+            --cpu=i686 \
+            --cc='clang -m32' \
+            --cxx='clang++ -m32' \
+            --ld='clang -m32' \
+            --host-cc=clang \
+            --extra-cflags='-m32' \
+            --extra-cxxflags='-m32' \
+            --extra-ldflags='-m32'
+
+      - name: Show the no-asm configuration
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          grep -E '^#define ARCH_X86' config.h
+          grep -E '^ARCH=' ffbuild/config.mak
+          grep -q '^#define ARCH_X86_32 0' config.h
+          grep -q '^ARCH=c' ffbuild/config.mak
+          clang -m32 -E -dM -include float.h -x c /dev/null |
+            grep -E '^#define FLT_EVAL_METHOD'
+
+      - name: Build the reference test
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" libavcodec/tests/jpeg2000dwt
+          file libavcodec/tests/jpeg2000dwt
+          file libavcodec/tests/jpeg2000dwt | grep -q 'ELF 32-bit'
+
+      - name: Run the reference test (diagnostic)
+        id: noasm-test
+        continue-on-error: true
+        working-directory: ffmpeg
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/noasm
+          ./libavcodec/tests/jpeg2000dwt 2>&1 | tee /tmp/noasm/unit.log
+          unit=${PIPESTATUS[0]}
+          make fate-j2k-dwt 2>&1 | tee /tmp/noasm/fate.log
+          fate=${PIPESTATUS[0]}
+          echo "unit_exit=$unit fate_exit=$fate" | tee /tmp/noasm/summary.txt
+          test "$unit" -eq 0 && test "$fate" -eq 0
+
+      - name: Report the diagnostic outcome
+        if: always()
+        working-directory: ffmpeg
+        run: |
+          set -uo pipefail
+          echo "step outcome: ${{ steps.noasm-test.outcome }}"
+          cat /tmp/noasm/summary.txt 2>/dev/null || true
+          mismatch=$(grep -m1 -E 'mismatch' /tmp/noasm/unit.log /tmp/noasm/fate.log 2>/dev/null || true)
+          if [ "${{ steps.noasm-test.outcome }}" = "failure" ]; then
+            echo "::warning::i686 --disable-asm reference test FAILED; the ARCH_X86_32=0 caveat reproduces."
+            if [ -n "$mismatch" ]; then
+              echo "::warning::$mismatch"
+            fi
+          elif [ "${{ steps.noasm-test.outcome }}" = "success" ]; then
+            echo "::notice::i686 --disable-asm reference test PASSED; the caveat did not reproduce with this clang."
+          else
+            echo "::error::diagnostic test did not run (${{ steps.noasm-test.outcome }})"
+            exit 1
+          fi
+          exit 0
+
   tiled-memory:
     name: Tiled-image memory
     runs-on: ubuntu-26.04
