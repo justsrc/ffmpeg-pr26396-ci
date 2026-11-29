@@ -1,0 +1,389 @@
+name: PR 26396 review fixes
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FIX_BRANCH: perf/j2k-dwt-fairy-fixes-2026-11-29
+  FIX_TIP: db7670b2473ff2304c2d0819aaa7a517bbb70e53
+  SAMPLES_BASE: https://fate-suite.ffmpeg.org/jpeg2000
+
+jobs:
+  fate:
+    name: FATE (${{ matrix.compiler }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: ffmpeg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the signed fix series
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          git fetch ../harness/assets/pr26396-fixes.bundle \
+            'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$FIX_BRANCH"
+          test "$(git rev-parse HEAD)" = "$FIX_TIP"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld nasm yasm pkg-config curl
+
+      - name: Configure
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ "${{ matrix.compiler }}" = clang ]; then
+            extra+=(--cc=clang --cxx=clang++)
+          fi
+          ./configure "${extra[@]}" \
+            --disable-everything \
+            --enable-demuxer=image2 \
+            --enable-demuxer=image2pipe \
+            --enable-demuxer=image_j2k_pipe \
+            --enable-demuxer=mxf \
+            --enable-parser=jpeg2000 \
+            --enable-decoder=jpeg2000 \
+            --enable-encoder=pcm_s16le \
+            --enable-encoder=rawvideo \
+            --enable-muxer=framecrc \
+            --enable-muxer=null \
+            --enable-filter=scale \
+            --enable-swscale \
+            --enable-protocol=file \
+            --enable-protocol=pipe \
+            --disable-autodetect \
+            --disable-doc \
+            --disable-stripping
+
+      - name: Check GCC uninitialized-variable warnings
+        if: matrix.compiler == 'gcc'
+        working-directory: ffmpeg
+        run: |
+          set -o pipefail
+          touch libavcodec/jpeg2000dwt.c
+          make V=1 libavcodec/jpeg2000dwt.o 2>&1 | tee /tmp/dwt-compile.log
+          if grep -E 'warning:.*(uninitialized|maybe-uninitialized)' /tmp/dwt-compile.log; then
+            echo '::error::GCC warned about an uninitialized variable in jpeg2000dwt.c'
+            exit 1
+          fi
+
+      - name: Build
+        working-directory: ffmpeg
+        run: make -j"$(nproc)" ffmpeg ffprobe
+
+      - name: Download the JPEG 2000 FATE samples
+        run: |
+          set -euo pipefail
+          mkdir -p fate-suite/jpeg2000/itu-iso/codestreams_profile0 \
+                   fate-suite/jpeg2000/itu-iso/htj2k_bsets_profile0
+          base="$SAMPLES_BASE"
+          for n in 01 02 03 04 05 07 08 09 10 11 12 14 15 16; do
+            curl -fsSL --retry 3 \
+              "$base/itu-iso/codestreams_profile0/p0_${n}.j2k" \
+              -o "fate-suite/jpeg2000/itu-iso/codestreams_profile0/p0_${n}.j2k"
+          done
+          curl -fsSL --retry 3 \
+            "$base/itu-iso/htj2k_bsets_profile0/ds0_ht_01_b11.j2k" \
+            -o fate-suite/jpeg2000/itu-iso/htj2k_bsets_profile0/ds0_ht_01_b11.j2k
+          curl -fsSL --retry 3 \
+            "$base/chiens_dcinema2K.mxf" \
+            -o fate-suite/jpeg2000/chiens_dcinema2K.mxf
+          du -sh fate-suite
+
+      - name: Run the unit test and FATE
+        working-directory: ffmpeg
+        run: |
+          set -o pipefail
+          ./libavcodec/tests/jpeg2000dwt 2>&1 | tee /tmp/jpeg2000dwt.log
+          make fate-j2k-dwt fate-jpeg2000dec \
+            SAMPLES="$PWD/../fate-suite" 2>&1 | tee /tmp/fate.log
+
+  i686-clang:
+    name: i686 Clang FATE
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: ffmpeg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the signed fix series
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          git fetch ../harness/assets/pr26396-fixes.bundle \
+            'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$FIX_BRANCH"
+          test "$(git rev-parse HEAD)" = "$FIX_TIP"
+
+      - name: Install the 32-bit toolchain
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld gcc-multilib libc6-dev-i386 libc6:i386
+
+      - name: Configure for i686
+        working-directory: ffmpeg
+        run: |
+          ./configure \
+            --disable-everything \
+            --enable-decoder=jpeg2000 \
+            --disable-doc \
+            --disable-stripping \
+            --disable-asm \
+            --arch=x86 \
+            --cpu=i686 \
+            --cc=clang \
+            --cxx=clang++ \
+            --ld=clang \
+            --extra-cflags='-m32' \
+            --extra-cxxflags='-m32' \
+            --extra-ldflags='-m32'
+
+      - name: Build and run the reference test
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          grep -q '^#define ARCH_X86_32 1' config.h
+          make -j"$(nproc)" libavcodec/tests/jpeg2000dwt
+          file libavcodec/tests/jpeg2000dwt
+          file libavcodec/tests/jpeg2000dwt | grep -q 'ELF 32-bit'
+          ./libavcodec/tests/jpeg2000dwt
+          make fate-j2k-dwt
+
+  tiled-memory:
+    name: Tiled-image memory
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: base
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the fixed commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: fixed
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the signed fix series
+        working-directory: fixed
+        run: |
+          set -euo pipefail
+          git fetch ../harness/assets/pr26396-fixes.bundle \
+            'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$FIX_BRANCH"
+          test "$(git rev-parse HEAD)" = "$FIX_TIP"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential nasm yasm pkg-config
+
+      - name: Build the base and fixed decoders
+        run: |
+          set -euo pipefail
+          for d in base fixed; do
+            (
+              cd "$d"
+              ./configure \
+                --disable-everything \
+                --enable-demuxer=image2 \
+                --enable-parser=jpeg2000 \
+                --enable-decoder=jpeg2000 \
+                --enable-muxer=framecrc \
+                --enable-encoder=wrapped_avframe \
+                --enable-protocol=file \
+                --disable-doc \
+                --disable-stripping
+              make -j"$(nproc)" ffmpeg
+            )
+          done
+
+      - name: Decode the tiled image and compare memory
+        run: |
+          set -euo pipefail
+          for d in base fixed; do
+            /usr/bin/time -v "./$d/ffmpeg" -nostdin -v error -threads 1 \
+              -i harness/assets/pattern8192.j2k -f framecrc "$d.crc" \
+              2> "$d.time"
+          done
+          cmp base.crc fixed.crc
+          awk -F, '$5 + 0 == 33554432 { found = 1 } END { exit !found }' fixed.crc
+
+          base_rss=$(awk '/Maximum resident set size/ { print $NF }' base.time)
+          fixed_rss=$(awk '/Maximum resident set size/ { print $NF }' fixed.time)
+          echo "base peak RSS: $((base_rss / 1024)) MiB"
+          echo "fixed peak RSS: $((fixed_rss / 1024)) MiB"
+
+          if [ "$fixed_rss" -gt $((base_rss + 16 * 1024)) ]; then
+            echo '::error::fixed build retains too much memory versus the base'
+            exit 1
+          fi
+
+  asan:
+    name: ASan and LSan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
+      LSAN_OPTIONS: exitcode=23:report_objects=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: ffmpeg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the signed fix series
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          git fetch ../harness/assets/pr26396-fixes.bundle \
+            'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$FIX_BRANCH"
+          test "$(git rev-parse HEAD)" = "$FIX_TIP"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld nasm yasm pkg-config curl
+
+      - name: Configure with ASan and LSan
+        working-directory: ffmpeg
+        run: |
+          ./configure \
+            --toolchain=clang-asan \
+            --disable-everything \
+            --enable-demuxer=image2 \
+            --enable-demuxer=image2pipe \
+            --enable-demuxer=image_j2k_pipe \
+            --enable-demuxer=mxf \
+            --enable-parser=jpeg2000 \
+            --enable-decoder=jpeg2000 \
+            --enable-encoder=pcm_s16le \
+            --enable-encoder=rawvideo \
+            --enable-muxer=framecrc \
+            --enable-muxer=null \
+            --enable-filter=scale \
+            --enable-swscale \
+            --enable-protocol=file \
+            --enable-protocol=pipe \
+            --disable-autodetect \
+            --disable-doc \
+            --disable-stripping \
+            --extra-cflags='-O1 -g -fno-omit-frame-pointer'
+
+      - name: Build
+        working-directory: ffmpeg
+        run: make -j"$(nproc)" ffmpeg ffprobe libavcodec/tests/jpeg2000dwt
+
+      - name: Run the unit test and decode the tiled image
+        working-directory: ffmpeg
+        run: |
+          set -o pipefail
+          ./libavcodec/tests/jpeg2000dwt 2>&1 | tee /tmp/jpeg2000dwt-asan.log
+          ./ffmpeg -nostdin -v error -xerror -threads 1 \
+            -i ../harness/assets/pattern8192.j2k -f null -
+
+      - name: Download the JPEG 2000 FATE samples
+        run: |
+          set -euo pipefail
+          mkdir -p fate-suite/jpeg2000/itu-iso/codestreams_profile0 \
+                   fate-suite/jpeg2000/itu-iso/htj2k_bsets_profile0
+          base="$SAMPLES_BASE"
+          for n in 01 02 03 04 05 07 08 09 10 11 12 14 15 16; do
+            curl -fsSL --retry 3 \
+              "$base/itu-iso/codestreams_profile0/p0_${n}.j2k" \
+              -o "fate-suite/jpeg2000/itu-iso/codestreams_profile0/p0_${n}.j2k"
+          done
+          curl -fsSL --retry 3 \
+            "$base/itu-iso/htj2k_bsets_profile0/ds0_ht_01_b11.j2k" \
+            -o fate-suite/jpeg2000/itu-iso/htj2k_bsets_profile0/ds0_ht_01_b11.j2k
+          curl -fsSL --retry 3 \
+            "$base/chiens_dcinema2K.mxf" \
+            -o fate-suite/jpeg2000/chiens_dcinema2K.mxf
+          du -sh fate-suite
+
+      - name: Run FATE under ASan and LSan
+        working-directory: ffmpeg
+        run: |
+          set -o pipefail
+          make fate-j2k-dwt fate-jpeg2000dec \
+            SAMPLES="$PWD/../fate-suite" 2>&1 | tee /tmp/fate-asan.log
