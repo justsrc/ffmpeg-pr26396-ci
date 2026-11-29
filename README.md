@@ -24,6 +24,17 @@ is `db7670b2473ff2304c2d0819aaa7a517bbb70e53`.
   regression from finding 1.
 - **ASan and LSan**: builds with `--toolchain=clang-asan`, runs the unit test,
   decodes the tiled image, and runs both FATE targets under ASan/LSan.
+- **4K DCP corpus (ASan and LSan)**: decodes the 240-frame 4096x1714 XYZ 12-bit
+  DCI corpus at 1, 4 and 8 threads under ASan/LSan, checks the SHA-256, verifies
+  all 240 frames were produced, and requires identical per-frame CRCs across
+  thread counts.
+- **Malformed corpus fuzz (ASan and LSan)**: runs the 2268 malformed and
+  truncated JPEG 2000 inputs from the validation fuzz corpus, one ASan+LSan
+  process per input, and fails on any sanitizer marker, crash or timeout.
+- **Windows MSVC x86 FATE**: builds with 32-bit MSVC (`cl.exe`, `arch: x86`),
+  asserts `ARCH_X86_32` is enabled and `sizeof(void *) == 4`, then runs the unit
+  test and `fate-j2k-dwt`. This covers the MSVC x86 configuration that the
+  `ARCH_X86_32` guard in finding 2 is meant to protect.
 
 ## Manual run
 

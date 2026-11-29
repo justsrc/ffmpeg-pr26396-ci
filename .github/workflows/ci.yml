@@ -399,3 +399,364 @@ jobs:
           set -o pipefail
           make fate-j2k-dwt fate-jpeg2000dec \
             SAMPLES="$PWD/../fate-suite" 2>&1 | tee /tmp/fate-asan.log
+
+  corpus:
+    name: 4K DCP corpus (ASan and LSan)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
+      LSAN_OPTIONS: exitcode=23:report_objects=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: ffmpeg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the signed fix series
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          git fetch ../harness/assets/pr26396-fixes.bundle \
+            'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$FIX_BRANCH"
+          test "$(git rev-parse HEAD)" = "$FIX_TIP"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld nasm yasm pkg-config curl
+
+      - name: Configure with ASan and LSan
+        working-directory: ffmpeg
+        run: |
+          ./configure \
+            --toolchain=clang-asan \
+            --disable-everything \
+            --enable-demuxer=image2pipe \
+            --enable-decoder=jpeg2000 \
+            --enable-encoder=rawvideo \
+            --enable-muxer=framecrc \
+            --enable-protocol=file \
+            --enable-protocol=pipe \
+            --disable-autodetect \
+            --disable-doc \
+            --disable-stripping \
+            --extra-cflags='-O1 -g -fno-omit-frame-pointer'
+
+      - name: Build
+        working-directory: ffmpeg
+        run: make -j"$(nproc)" ffmpeg
+
+      - name: Download the 4K DCP corpus
+        run: |
+          curl -fsSL --retry 3 \
+            -o corpus.j2kpipe \
+            https://github.com/justsrc/ffmpeg-j2k-asan-lsan/releases/download/j2k-corpus-2026-11-27/corpus.j2kpipe
+          echo "f19a668d861c41745ab644fc0df7557c1c7974de89a9d441c5d389b8b21a42ae  corpus.j2kpipe" \
+            | sha256sum -c -
+          ls -lh corpus.j2kpipe
+
+      - name: Decode the corpus at 1, 4, and 8 threads
+        working-directory: ffmpeg
+        run: |
+          set -uo pipefail
+          mkdir -p ../logs
+          fail=0
+          for threads in 1 4 8; do
+            echo "::group::corpus 4096x1714 xyz12 threads=$threads"
+            if ! ./ffmpeg -nostdin -v error -xerror -threads "$threads" \
+                 -f image2pipe -c:v jpeg2000 -i ../corpus.j2kpipe \
+                 -progress "../logs/corpus.t${threads}.progress" \
+                 -f framecrc "../logs/corpus.t${threads}.crc" \
+                 2>&1 | tee "../logs/corpus.t${threads}.log"; then
+              echo "::error::4K corpus failed with threads=$threads"
+              fail=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$fail"
+
+      - name: Verify all 240 frames and deterministic output
+        if: always()
+        working-directory: ffmpeg
+        run: |
+          set -uo pipefail
+          fail=0
+          for threads in 1 4 8; do
+            progress="../logs/corpus.t${threads}.progress"
+            if ! grep -qx 'frame=240' "$progress" ||
+               ! grep -qx 'progress=end' "$progress"; then
+              echo "::error::corpus threads=$threads did not reach frame 240"
+              tail -5 "$progress" 2>/dev/null || true
+              fail=1
+            fi
+            frames=$(grep -c '^0,' "../logs/corpus.t${threads}.crc" || true)
+            if [ "$frames" -ne 240 ]; then
+              echo "::error::corpus threads=$threads wrote $frames frame CRCs, expected 240"
+              fail=1
+            fi
+          done
+          for threads in 4 8; do
+            if ! cmp "../logs/corpus.t1.crc" "../logs/corpus.t${threads}.crc"; then
+              echo "::error::corpus threads=$threads output differs from threads=1"
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: corpus-asan-lsan
+          path: logs/
+          if-no-files-found: warn
+
+  fuzz:
+    name: Malformed corpus fuzz (ASan and LSan)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
+      LSAN_OPTIONS: exitcode=23:report_objects=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: ffmpeg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the signed fix series
+        working-directory: ffmpeg
+        run: |
+          set -euo pipefail
+          git fetch ../harness/assets/pr26396-fixes.bundle \
+            'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$FIX_BRANCH"
+          test "$(git rev-parse HEAD)" = "$FIX_TIP"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld nasm yasm pkg-config curl python3
+
+      - name: Configure with ASan and LSan
+        working-directory: ffmpeg
+        run: |
+          ./configure \
+            --toolchain=clang-asan \
+            --disable-everything \
+            --enable-demuxer=image2pipe \
+            --enable-decoder=jpeg2000 \
+            --enable-encoder=wrapped_avframe \
+            --enable-muxer=null \
+            --enable-protocol=file \
+            --enable-protocol=pipe \
+            --disable-autodetect \
+            --disable-doc \
+            --disable-stripping \
+            --extra-cflags='-O1 -g -fno-omit-frame-pointer'
+
+      - name: Build
+        working-directory: ffmpeg
+        run: make -j"$(nproc)" ffmpeg
+
+      - name: Verify LSan detects a deliberate leak
+        run: |
+          mkdir -p logs
+          printf '#include <stdlib.h>\nint main(void) { malloc(16); return 0; }\n' > /tmp/leak.c
+          clang -fsanitize=address -g /tmp/leak.c -o /tmp/leak
+          if output=$(/tmp/leak 2>&1); then
+            echo "::error::LSan did not fail on a deliberate leak"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -q 'LeakSanitizer' <<<"$output"
+          echo "LSan is active"
+
+      - name: Download the malformed corpus
+        run: |
+          curl -fsSL --retry 3 \
+            -o fuzz-corpus.tar.gz \
+            https://github.com/justsrc/ffmpeg-j2k-asan-lsan/releases/download/j2k-fuzz-corpus-2026-11-27/j2k-fuzz-corpus.tar.gz
+          echo "8fd38e74779bb41f6e4ba44d5839a578b3917e430b5dc63fd3fd40e735c10667  fuzz-corpus.tar.gz" \
+            | sha256sum -c -
+          tar -xzf fuzz-corpus.tar.gz
+          find fuzz-corpus -name '._*' -delete
+          echo "inputs=$(find fuzz-corpus -type f | wc -l)"
+
+      - name: Run the malformed corpus under ASan and LSan
+        run: |
+          set -o pipefail
+          python3 harness/scripts/fuzz-lsan.py \
+            "$PWD/ffmpeg/ffmpeg" "$PWD/fuzz-corpus" "$PWD/logs/fuzz-lsan.json" \
+            2>&1 | tee logs/fuzz-lsan.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fuzz-asan-lsan
+          path: logs/
+          if-no-files-found: warn
+
+  msvc-x86:
+    name: Windows MSVC x86 FATE
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: justsrc/FFmpeg
+          ref: ci/pr26396-base
+          path: ffmpeg
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the CI harness
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Normalize line endings
+        working-directory: ffmpeg
+        shell: pwsh
+        run: |
+          git config core.autocrlf false
+          git config core.eol lf
+          git rm -r --cached . | Out-Null
+          git reset --hard
+
+      - name: Apply the signed fix series
+        working-directory: ffmpeg
+        shell: pwsh
+        run: |
+          git fetch ../harness/assets/pr26396-fixes.bundle 'refs/heads/*:refs/remotes/fix/*'
+          git checkout -B pr26396 "fix/$env:FIX_BRANCH"
+          if ((git rev-parse HEAD) -ne $env:FIX_TIP) {
+            throw 'HEAD does not match FIX_TIP'
+          }
+
+      - name: Set up 32-bit MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          path-type: inherit
+          install: make nasm diffutils
+
+      - name: Remove the MSYS link.exe conflict
+        shell: msys2 {0}
+        run: |
+          if [ -e /usr/bin/link.exe ]; then
+            mv /usr/bin/link.exe /usr/bin/link.exe.orig
+          fi
+          command -v cl
+          command -v link
+          command -v nasm
+          command -v make
+          cl 2>&1 | head -1 || true
+
+      - name: Configure with 32-bit MSVC
+        working-directory: ffmpeg
+        shell: msys2 {0}
+        run: |
+          ./configure \
+            --toolchain=msvc \
+            --arch=x86 \
+            --target-os=win32 \
+            --enable-asm \
+            --disable-everything \
+            --enable-demuxer=image2 \
+            --enable-demuxer=image2pipe \
+            --enable-demuxer=mxf \
+            --enable-parser=jpeg2000 \
+            --enable-decoder=jpeg2000 \
+            --enable-encoder=rawvideo \
+            --enable-encoder=wrapped_avframe \
+            --enable-muxer=framecrc \
+            --enable-muxer=null \
+            --enable-filter=scale \
+            --enable-swscale \
+            --enable-protocol=file \
+            --enable-protocol=pipe \
+            --disable-autodetect \
+            --disable-doc \
+            --disable-stripping
+
+      - name: Show the 32-bit MSVC configuration
+        working-directory: ffmpeg
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          grep -E '^#define ARCH_X86' config.h
+          grep -q '^#define ARCH_X86_32 1' config.h
+          grep -q '^#define ARCH_X86_64 0' config.h
+          cat > probe.c <<'EOF'
+          #include <float.h>
+          #include <stdio.h>
+          int main(void)
+          {
+              printf("sizeof(void*)=%zu FLT_EVAL_METHOD=%d _M_IX86=%d\n",
+                     sizeof(void *), FLT_EVAL_METHOD, _M_IX86);
+              return 0;
+          }
+          EOF
+          cl /nologo /W4 /Fe:probe.exe probe.c
+          ./probe.exe | tee /tmp/msvc-probe.txt
+          grep -q 'sizeof(void\*)=4' /tmp/msvc-probe.txt
+
+      - name: Build
+        working-directory: ffmpeg
+        shell: msys2 {0}
+        run: |
+          make -j"$(nproc)" ffmpeg.exe ffprobe.exe \
+            libavcodec/tests/jpeg2000dwt.exe
+
+      - name: Run the unit test and FATE
+        working-directory: ffmpeg
+        shell: msys2 {0}
+        run: |
+          set -o pipefail
+          ./libavcodec/tests/jpeg2000dwt.exe \
+            2>&1 | tee /tmp/jpeg2000dwt-msvc.log
+          make fate-j2k-dwt 2>&1 | tee /tmp/fate-msvc.log
