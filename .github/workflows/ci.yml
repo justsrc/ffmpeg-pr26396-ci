@@ -205,8 +205,8 @@ jobs:
           ./libavcodec/tests/jpeg2000dwt
           make fate-j2k-dwt
 
-  i686-clang-noasm:
-    name: i686 Clang no-asm (diagnostic)
+  i686-clang-noasm-sse2:
+    name: i686 Clang no-asm SSE2 (diagnostic)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -259,8 +259,8 @@ jobs:
             --cxx='clang++ -m32' \
             --ld='clang -m32' \
             --host-cc=clang \
-            --extra-cflags='-m32' \
-            --extra-cxxflags='-m32' \
+            --extra-cflags='-m32 -msse2' \
+            --extra-cxxflags='-m32 -msse2' \
             --extra-ldflags='-m32'
 
       - name: Show the no-asm configuration
@@ -271,8 +271,11 @@ jobs:
           grep -E '^ARCH=' ffbuild/config.mak
           grep -q '^#define ARCH_X86_32 0' config.h
           grep -q '^ARCH=c' ffbuild/config.mak
-          clang -m32 -E -dM -include float.h -x c /dev/null |
-            grep -E '^#define FLT_EVAL_METHOD'
+          eval_method=$(printf '#include <float.h>\nFLT_EVAL_METHOD\n' |
+            clang -m32 -march=i686 -msse2 -E -x c - |
+            grep -E '^[0-9]+$' | tail -1)
+          echo "FLT_EVAL_METHOD=$eval_method"
+          test "$eval_method" = 0
 
       - name: Build the reference test
         working-directory: ffmpeg
@@ -305,12 +308,12 @@ jobs:
           cat /tmp/noasm/summary.txt 2>/dev/null || true
           mismatch=$(grep -m1 -E 'mismatch' /tmp/noasm/unit.log /tmp/noasm/fate.log 2>/dev/null || true)
           if [ "${{ steps.noasm-test.outcome }}" = "failure" ]; then
-            echo "::warning::i686 --disable-asm reference test FAILED; the ARCH_X86_32=0 caveat reproduces."
+            echo "::warning::i686 --disable-asm SSE2 exact comparison FAILED; FLT_EVAL_METHOD=0 with ARCH_X86_32=0 can mismatch."
             if [ -n "$mismatch" ]; then
               echo "::warning::$mismatch"
             fi
           elif [ "${{ steps.noasm-test.outcome }}" = "success" ]; then
-            echo "::notice::i686 --disable-asm reference test PASSED; the caveat did not reproduce with this clang."
+            echo "::notice::i686 --disable-asm SSE2 exact comparison PASSED; FLT_EVAL_METHOD=0 and ARCH_X86_32=0 agree bitwise."
           else
             echo "::error::diagnostic test did not run (${{ steps.noasm-test.outcome }})"
             exit 1
