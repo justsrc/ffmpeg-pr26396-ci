@@ -74,6 +74,7 @@ jobs:
             --enable-decoder=jpeg2000 \
             --enable-encoder=pcm_s16le \
             --enable-encoder=rawvideo \
+            --enable-encoder=wrapped_avframe \
             --enable-muxer=framecrc \
             --enable-muxer=null \
             --enable-filter=scale \
@@ -98,7 +99,7 @@ jobs:
 
       - name: Build
         working-directory: ffmpeg
-        run: make -j"$(nproc)" ffmpeg ffprobe
+        run: make -j"$(nproc)" ffmpeg ffprobe libavcodec/tests/jpeg2000dwt
 
       - name: Download the JPEG 2000 FATE samples
         run: |
@@ -177,12 +178,21 @@ jobs:
             --disable-asm \
             --arch=x86 \
             --cpu=i686 \
-            --cc=clang \
-            --cxx=clang++ \
-            --ld=clang \
+            --cc='clang -m32' \
+            --cxx='clang++ -m32' \
+            --ld='clang -m32' \
+            --host-cc=clang \
             --extra-cflags='-m32' \
             --extra-cxxflags='-m32' \
             --extra-ldflags='-m32'
+
+      - name: Show the i686 configuration
+        working-directory: ffmpeg
+        run: |
+          grep -E '^#define ARCH_X86' config.h || true
+          clang -m32 -dM -E -x c /dev/null |
+            grep -E '__i386__|__x86_64__|__SIZEOF_POINTER__' || true
+          grep -n -A4 -B4 'sizeof(void' ffbuild/config.log | tail -40 || true
 
       - name: Build and run the reference test
         working-directory: ffmpeg
@@ -254,6 +264,7 @@ jobs:
                 --enable-parser=jpeg2000 \
                 --enable-decoder=jpeg2000 \
                 --enable-muxer=framecrc \
+                --enable-encoder=rawvideo \
                 --enable-encoder=wrapped_avframe \
                 --enable-protocol=file \
                 --disable-doc \
@@ -339,6 +350,7 @@ jobs:
             --enable-decoder=jpeg2000 \
             --enable-encoder=pcm_s16le \
             --enable-encoder=rawvideo \
+            --enable-encoder=wrapped_avframe \
             --enable-muxer=framecrc \
             --enable-muxer=null \
             --enable-filter=scale \
