@@ -165,7 +165,8 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld gcc-multilib libc6-dev-i386 libc6:i386
+            build-essential clang lld gcc-multilib libc6-dev-i386 libc6:i386 \
+            nasm yasm
 
       - name: Configure for i686
         working-directory: ffmpeg
@@ -175,7 +176,6 @@ jobs:
             --enable-decoder=jpeg2000 \
             --disable-doc \
             --disable-stripping \
-            --disable-asm \
             --arch=x86 \
             --cpu=i686 \
             --cc='clang -m32' \
